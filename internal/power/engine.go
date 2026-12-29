@@ -1,0 +1,351 @@
+package power
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	settle      = 10 * time.Minute // no switching off this soon after a start
+	notHappened = 30 * time.Minute // still running so long after poweroff: it failed
+	clockSet    = 3 * time.Minute  // after a start, until the time is likely set
+	late        = 3 * time.Minute  // cron may come this late with no wait set
+	jump        = 90 * time.Second // the clock moved against the uptime
+	keepEvents  = 20
+)
+
+// built is a time the clock cannot honestly show before: the release.
+var built = time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+
+// Event is a line of the page's record.
+type Event struct {
+	At   time.Time `json:"at"`
+	Text string    `json:"text"`
+}
+
+// Record is the last time the server was switched off.
+type Record struct {
+	Off     time.Time `json:"off"`
+	Woke    time.Time `json:"woke,omitzero"`
+	Planned time.Time `json:"planned,omitzero"`
+	Boot    string    `json:"boot"`
+	Failed  bool      `json:"failed,omitempty"`
+}
+
+// state is what must survive a restart. It is on the stick, and written only when
+// something happens.
+type state struct {
+	Skip   time.Time         `json:"skip,omitzero"` // the switch-off left out
+	Last   *Record           `json:"last,omitempty"`
+	Events []Event           `json:"events,omitempty"`
+	Cards  map[string]string `json:"cards,omitempty"` // wake-on-LAN before the plugin, by MAC
+}
+
+func (s *state) note(at time.Time, text string) {
+	s.Events = append([]Event{{at, text}}, s.Events...)
+	s.Events = s.Events[:min(len(s.Events), keepEvents)]
+}
+
+// plan is the coming night. It is in RAM: after a start it is made anew from now,
+// so a time that passed while the server was off is never acted on.
+type plan struct {
+	Schedule string        `json:"schedule"`
+	Off      time.Time     `json:"off"`
+	Warned   bool          `json:"warned"`
+	Told     bool          `json:"told"` // the failing wake was reported
+	Waiting  []string      `json:"waiting"`
+	Seen     time.Time     `json:"seen"` // wall clock and uptime of the last look
+	Uptime   time.Duration `json:"uptime"`
+}
+
+// withState reads the record, lets f change it and writes it back, under a lock.
+func (e *Env) withState(f func(*state) error) error {
+	unlock, err := e.lock("state", true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	var s state
+	if err := readJSON(e.stateFile(), &s); err != nil {
+		return err
+	}
+	ferr := f(&s)
+	return errors.Join(ferr, writeJSON(e.stateFile(), s))
+}
+
+func (e *Env) state() (state, error) {
+	var s state
+	return s, readJSON(e.stateFile(), &s)
+}
+
+// tell sends a notification and says whether MOS took it.
+func (e *Env) tell(priority, message string) bool {
+	err := e.Notify("Power Schedule", message, priority)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "no notification:", err)
+	}
+	return err == nil
+}
+
+// plausible says why the clock cannot be right, or "".
+func plausible(now time.Time, s state) string {
+	if now.Before(built) {
+		return "The system clock shows a date that is past; nothing is switched off until it is set."
+	}
+	if s.Last != nil && now.Before(s.Last.Off) {
+		return "The system clock is behind the last time the server was switched off; nothing is switched off until it is right."
+	}
+	return ""
+}
+
+// after records how the last switch-off ended: the server started again, or it
+// never went off.
+func (e *Env) after(now time.Time) error {
+	s, err := e.state()
+	if err != nil || s.Last == nil || s.Last.Failed || !s.Last.Woke.IsZero() {
+		return err
+	}
+	up, err := e.uptime()
+	if err != nil {
+		return err
+	}
+	loc, _ := e.location()
+	started := now.Add(-up).Truncate(time.Second)
+	switch boot := e.bootID(); {
+	case boot != s.Last.Boot && up >= clockSet && plausible(now, s) == "":
+		return e.withState(func(s *state) error {
+			s.Last.Woke = started
+			text := "Started again; no wake was planned."
+			if !s.Last.Planned.IsZero() {
+				text = "Started again; wake was planned for " + s.Last.Planned.In(loc).Format("Mon 15:04") + "."
+			}
+			s.note(started, text)
+			return nil
+		})
+	case boot == s.Last.Boot && now.Sub(s.Last.Off) > notHappened:
+		err := e.withState(func(s *state) error {
+			s.Last.Failed = true
+			s.note(now, "The server was told to switch off and did not.")
+			return nil
+		})
+		e.tell("alert", "The server was told to switch off and did not. Look at the console.")
+		if k := e.Clock(); k.Present {
+			err = errors.Join(err, k.write(0))
+		}
+		return err
+	}
+	return nil
+}
+
+// Tick is run by cron every minute and does whatever is due.
+func (e *Env) Tick(ctx context.Context) error {
+	unlock, err := e.lock("tick", false)
+	if errors.Is(err, syscall.EWOULDBLOCK) {
+		return nil // the last one is still at work
+	}
+	if err != nil {
+		return err
+	}
+	defer unlock()
+
+	now := e.Now()
+	if err := e.after(now); err != nil {
+		return err
+	}
+	c, err := Load(e.settings())
+	if err != nil {
+		return err
+	}
+	s, err := e.state()
+	if err != nil {
+		return err
+	}
+	if !c.Enabled || plausible(now, s) != "" {
+		return removePlan(e)
+	}
+	up, err := e.uptime()
+	if err != nil {
+		return err
+	}
+	loc, _ := e.location()
+	var p plan
+	if err := readJSON(e.planFile(), &p); err != nil {
+		p = plan{} // ours, in RAM: made anew
+	}
+	// A clock that was just set (NTP after a start) gives a new plan from now on.
+	moved := !p.Seen.IsZero() && (now.Sub(p.Seen)-(up-p.Uptime)).Abs() > jump
+	p.Seen, p.Uptime = now, up
+	if moved || p.Schedule != c.scheduleID() || p.Off.IsZero() {
+		p = plan{Schedule: c.scheduleID(), Off: c.NextOff(now, loc), Seen: now, Uptime: up}
+	}
+	defer func() {
+		if err := writeJSON(e.planFile(), p); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}()
+	if p.Off.IsZero() {
+		return nil
+	}
+	nextNight := func() {
+		p.Off, p.Warned, p.Told, p.Waiting = c.NextOff(later(now, p.Off), loc), false, false, nil
+	}
+	skipped := s.Skip.Equal(p.Off)
+	if now.Before(p.Off) {
+		if !skipped && !p.Warned && c.WarnMinutes > 0 && !now.Before(p.Off.Add(-time.Duration(c.WarnMinutes)*time.Minute)) {
+			// Not taken: tried again next minute.
+			p.Warned = e.tell("normal", "The server switches off at "+p.Off.In(loc).Format("15:04")+
+				". To leave it on tonight, press Not tonight on the Power Schedule page.")
+		}
+		return nil
+	}
+	if skipped {
+		nextNight()
+		return nil
+	}
+	wake := c.NextWake(p.Off, loc)
+	wait := time.Duration(c.WaitMinutes) * time.Minute
+	gaveUp := func(why string) error {
+		text := "Stayed on: " + why
+		if len(p.Waiting) > 0 {
+			text += " " + strings.Join(p.Waiting, " ")
+		}
+		nextNight()
+		e.tell("warning", text)
+		return e.withState(func(s *state) error { s.note(now, text); return nil })
+	}
+	if !wake.IsZero() && !now.Before(wake.Add(-wakeMargin)) {
+		return gaveUp("the wake time came while waiting.")
+	}
+	if now.Sub(p.Off) > max(wait, late) {
+		return gaveUp(fmt.Sprintf("still not free after %d minutes.", c.WaitMinutes))
+	}
+	texts := func(h []Hold) (out []string) {
+		for _, x := range h {
+			out = append(out, x.Text)
+		}
+		return out
+	}
+	hold := func(why []string) error {
+		p.Waiting = why
+		if c.WaitMinutes == 0 {
+			return gaveUp("something was going on at the time to switch off.")
+		}
+		return nil
+	}
+	var holding []Hold
+	if up < settle {
+		holding = append(holding, Hold{"start", "The server started less than 10 minutes ago."})
+	}
+	if holding = append(holding, e.Holding(ctx, c)...); len(holding) > 0 {
+		return hold(texts(holding))
+	}
+
+	// Wake first: a server that cannot be woken as asked stays on.
+	restore, err := e.prepareWake(ctx, c, wake)
+	if err != nil {
+		why := "The wake cannot be set: " + strings.ReplaceAll(err.Error(), "\n", "; ") + "."
+		if !p.Told {
+			p.Told = e.tell("warning", why+" The server stays on while that is so.")
+		}
+		return hold([]string{why})
+	}
+	// The checks and the alarm took a while: look again, at everything.
+	if holding = e.Holding(ctx, c); len(holding) > 0 {
+		return errors.Join(restore(), hold(texts(holding)))
+	}
+	went := false
+	err = e.withState(func(s *state) error {
+		// Under the lock of "Not tonight", read again what may have changed.
+		c2, err := Load(e.settings())
+		if err != nil || c2.scheduleID() != p.Schedule || s.Skip.Equal(p.Off) ||
+			c2.WakeClock != c.WakeClock || !c2.NextWake(p.Off, loc).Equal(wake) {
+			return err
+		}
+		if e.Poweroff == nil {
+			return errors.New("no way to switch off")
+		}
+		previous := s.Last
+		s.Last = &Record{Off: now.Truncate(time.Second), Planned: wake, Boot: e.bootID()}
+		text := "Switched off; no clock wake was set."
+		if !wake.IsZero() {
+			text = "Switched off; clock alarm set for " + wake.In(loc).Format("Mon 2 Jan 15:04") + "."
+		}
+		s.note(now, text)
+		// The record is on the stick before the power goes.
+		if err := writeJSON(e.stateFile(), *s); err != nil {
+			s.Last, s.Events = previous, s.Events[1:]
+			return err
+		}
+		if err := e.Poweroff(); err != nil {
+			s.Last, s.Events = previous, s.Events[1:]
+			s.note(now, "Stayed on: the shutdown could not be started.")
+			return fmt.Errorf("the shutdown could not be started: %w", err)
+		}
+		went = true
+		return nil
+	})
+	if !went {
+		err = errors.Join(err, restore())
+		if err != nil {
+			e.tell("alert", "The server stays on: "+err.Error())
+		}
+	}
+	if went || err != nil {
+		nextNight()
+	}
+	return err
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func removePlan(e *Env) error {
+	if err := os.Remove(e.planFile()); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
+// prepareWake sets the chosen cards and the clock alarm; restore takes the alarm
+// back if the server stays on after all.
+func (e *Env) prepareWake(ctx context.Context, c Config, wake time.Time) (restore func() error, err error) {
+	if err := e.applyCards(ctx, c); err != nil {
+		return nil, err
+	}
+	if !c.WakeClock {
+		return func() error { return nil }, nil
+	}
+	if wake.IsZero() {
+		return nil, errors.New("there is no wake time after this switch-off")
+	}
+	return e.SetAlarm(wake)
+}
+
+// applyCards applies the wake-on-LAN choice and keeps what the cards had before.
+func (e *Env) applyCards(ctx context.Context, c Config) error {
+	unlock, err := e.lock("cards", true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	s, err := e.state()
+	if err != nil {
+		return err
+	}
+	before := s.Cards
+	if before == nil {
+		before = map[string]string{}
+	}
+	return e.SetCards(ctx, c.WakeCards, before, func() error {
+		return e.withState(func(s *state) error { s.Cards = before; return nil })
+	})
+}

@@ -1,0 +1,2 @@
+# Every minute: warns, waits and switches off when it is time.
+* * * * * root [ -x /usr/bin/plugins/mos-power-schedule ] && /usr/bin/plugins/mos-power-schedule tick >/dev/null

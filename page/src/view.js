@@ -17,7 +17,10 @@ export const reasons = [
   ['smb', 'Files open over SMB', 'A file that a computer has open on a share, ex. a film being watched. An open folder does not count.'],
 ];
 
-const clock = /^([01]\d|2[0-3]):[0-5]\d$/;
+const clock = /^([01]?\d|2[0-3]):[0-5]\d$/;
+// "7:00" is written "07:00": the program takes two digits.
+export const pad = (t) => ((t || '').trim().length === 4 ? `0${t.trim()}` : (t || '').trim());
+export const timeProblem = (t) => (!t || clock.test(t.trim()) ? '' : '24-hour time, ex. 23:00');
 const whole = (v, low, high) => v !== '' && v !== null && Number.isInteger(Number(v)) && Number(v) >= low && Number(v) <= high;
 
 export function toForm(s = {}) {
@@ -35,13 +38,14 @@ export function toForm(s = {}) {
 
 export const fromForm = (f, prev = {}) => ({
   ...prev, ...f, warn_minutes: Number(f.warn_minutes), wait_minutes: Number(f.wait_minutes),
+  days: Object.fromEntries(Object.entries(f.days).map(([id, d]) => [id, { off: pad(d.off), wake: pad(d.wake) }])),
 });
 
 // Why the form cannot be saved, or "". The program holds the settings to the same rules.
 export function problem(f) {
   for (const [id, name] of days) {
     for (const k of ['off', 'wake']) {
-      if (f.days[id][k] && !clock.test(f.days[id][k])) return `${name}: a time is written like 23:00.`;
+      if (timeProblem(f.days[id][k])) return `${name}: a time is written like 23:00 (24-hour clock).`;
     }
   }
   if (!whole(f.warn_minutes, 0, 60)) return 'The warning comes 0 to 60 minutes before.';
@@ -54,18 +58,42 @@ export function problem(f) {
   return '';
 }
 
-// Nothing will start the server again by itself.
-export const noWake = (f) => f.enabled && !f.wake_clock && !f.wake_cards.length;
+// The clock wake that follows switching off on a day, or null. The week goes
+// round, so it may be days later.
+export function wakeAfter(f, index) {
+  if (!f.wake_clock) return null;
+  const off = pad(f.days[days[index][0]].off);
+  for (let i = 0; i <= 7; i += 1) {
+    const [id, name] = days[(index + i) % 7];
+    const wake = pad(f.days[id].wake);
+    if (wake && !timeProblem(wake) && (i > 0 || wake > off)) return { name, wake, later: i };
+  }
+  return null;
+}
 
-// What one day's two times lead to, in words.
+// What to say beside the schedule when a switch-off has nothing to end it.
+// cards are the machine's, to know which chosen one can wake.
+export function stuck(f, cards = []) {
+  if (!f.enabled) return '';
+  const off = days.findIndex(([id]) => f.days[id].off);
+  if (off < 0 || wakeAfter(f, off)) return '';
+  const why = f.wake_clock ? 'No day has a wake time' : 'Wake by clock is off';
+  return cards.some((c) => c.supports && f.wake_cards.includes(c.mac))
+    ? `${why}: after switching off, the server stays off until another computer wakes it over the network or somebody presses its button.`
+    : `${why} and no network card can wake it: after switching off, the server stays off until somebody presses its button.`;
+}
+
+// What one day's times lead to, in words.
 export function dayNote(f, index) {
   const [id, name] = days[index];
-  const { off, wake } = f.days[id];
-  const said = [];
-  if (off) said.push(off < '12:00' ? `Off at ${off}, early on ${name}.` : `Off ${name} at ${off}.`);
-  else said.push(`Not switched off on ${name}.`);
-  if (wake) said.push(f.wake_clock ? `Wakes ${name} at ${wake} if it is off.` : 'The wake time is not used: wake by clock is off.');
-  return said.join(' ');
+  const off = pad(f.days[id].off);
+  if (timeProblem(off) || timeProblem(f.days[id].wake)) return 'A time is written like 23:00 (24-hour clock).';
+  if (!off) return `Not switched off on ${name}.`;
+  const said = off < '12:00' ? `Off at ${off}, early on ${name}` : `Off ${name} at ${off}`;
+  const next = wakeAfter(f, index);
+  if (!next) return `${said}. No clock wake follows.`;
+  const day = next.later === 0 ? 'the same day' : next.name;
+  return `${said}, wakes ${day} at ${next.wake}${next.later > 1 ? `, ${next.later} days later` : ''}.`;
 }
 
 // "Tue 29 Dec 23:00" as the server's clock shows it, whatever zone the browser is in.

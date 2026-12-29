@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { clockNote, dayNote, fromForm, noWake, problem, toForm, when } from '../src/view.js';
+import { clockNote, dayNote, fromForm, problem, stuck, toForm, wakeAfter, when } from '../src/view.js';
 
 test('everything is off and no reason is switched off at first', () => {
   const f = toForm({});
@@ -16,9 +16,10 @@ test('an enabled schedule needs a time to switch off, and a wake time or no cloc
   assert.match(problem(f), /no day has a wake time/);
   f.wake_clock = false;
   assert.equal(problem(f), '');
-  assert.equal(noWake(f), true);
+  assert.match(stuck(f, []), /presses its button/);
   f.wake_cards = ['52:54:00:00:00:01'];
-  assert.equal(noWake(f), false);
+  assert.match(stuck(f, [{ mac: '52:54:00:00:00:01', supports: false }]), /no network card can wake/);
+  assert.match(stuck(f, [{ mac: '52:54:00:00:00:01', supports: true }]), /over the network/);
 });
 
 test('wrong times and numbers are refused', () => {
@@ -42,10 +43,23 @@ test('numbers are saved as numbers and unknown keys are kept', () => {
   assert.equal(s.later, 1);
 });
 
-test('a day says what it does', () => {
-  const f = toForm({ days: { mon: { off: '00:30', wake: '07:00' } } });
-  assert.equal(dayNote(f, 0), 'Off at 00:30, early on Monday. Wakes Monday at 07:00 if it is off.');
+test('a day says when the server comes back', () => {
+  const f = toForm({ enabled: true, days: { mon: { off: '23:00', wake: '07:00' }, fri: { off: '0:30' } } });
+  assert.equal(dayNote(f, 0), 'Off Monday at 23:00, wakes Monday at 07:00, 7 days later.');
   assert.equal(dayNote(f, 1), 'Not switched off on Tuesday.');
+  assert.equal(dayNote(f, 4), 'Off at 00:30, early on Friday, wakes Monday at 07:00, 3 days later.');
+  assert.deepEqual(wakeAfter(toForm({ days: { mon: { off: '01:00', wake: '07:00' } } }), 0), { name: 'Monday', wake: '07:00', later: 0 });
+  assert.equal(stuck(f, []), '');
+});
+
+test('times are 24-hour HH:MM, and one digit of hour is filled up', () => {
+  const f = toForm({ days: { mon: { off: '7:05' } } });
+  assert.equal(problem(f), '');
+  assert.equal(fromForm(f).days.mon.off, '07:05');
+  for (const wrong of ['11:00 PM', '24:00', '7', '12:60']) {
+    f.days.mon.off = wrong;
+    assert.match(problem(f), /24-hour/, wrong);
+  }
 });
 
 test("times are shown as the server's clock has them", () => {

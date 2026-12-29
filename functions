@@ -1,0 +1,20 @@
+#!/bin/bash
+# Functions MOS calls for the power schedule plugin.
+
+# The wake-on-LAN of the chosen cards is set again at every start.
+mos_start() {
+	/usr/bin/plugins/mos-power-schedule start >/dev/null
+}
+
+install() {
+	/usr/bin/plugins/mos-power-schedule apply >/dev/null
+}
+
+# Give the cards back what they had. MOS removes the plugin folder after.
+uninstall() {
+	/usr/bin/plugins/mos-power-schedule remove
+}
+
+plugin_update() {
+	/usr/bin/plugins/mos-power-schedule apply >/dev/null
+}

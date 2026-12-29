@@ -46,10 +46,12 @@
           <Field label="Switch off on a schedule" note="Off after installation. ex. on, with 23:00 and 07:00, for a film server used in the evening.">
             <v-switch v-model="form.enabled" color="primary" aria-label="Switch off on a schedule" hide-details density="compact" />
           </Field>
+          <v-alert v-if="stuck(form, status.cards)" type="warning" variant="tonal" density="compact" class="my-2" role="status">{{ stuck(form, status.cards) }}</v-alert>
+          <div class="text-caption text-medium-emphasis mt-2">Times are on the 24-hour clock, ex. 23:00. Empty: nothing happens. “Off” is when that day ends for the server, “Wake” when it starts.</div>
           <Field v-for="([id, name], i) in days" :key="id" :label="name" :note="dayNote(form, i)">
             <div class="times">
-              <v-text-field v-model="form.days[id].off" type="time" label="Off" :aria-label="`${name}: switch off at`" density="compact" hide-details clearable />
-              <v-text-field v-model="form.days[id].wake" type="time" label="Wake" :aria-label="`${name}: wake at`" density="compact" hide-details clearable />
+              <v-text-field v-model.trim="form.days[id].off" :label="`Off on ${name}`" placeholder="23:00" maxlength="5" inputmode="numeric" :error-messages="timeProblem(form.days[id].off)" density="compact" hide-details="auto" persistent-placeholder />
+              <v-text-field v-model.trim="form.days[id].wake" :label="`Wake on ${name}`" placeholder="07:00" maxlength="5" inputmode="numeric" :error-messages="timeProblem(form.days[id].wake)" density="compact" hide-details="auto" persistent-placeholder />
             </div>
           </Field>
           <div class="my-2">
@@ -58,7 +60,7 @@
           <Field label="Warn minutes before" note="A MOS notification, so that you can press Not tonight. 0 to 60; ex. 10. 0 sends none.">
             <v-text-field v-model="form.warn_minutes" type="number" min="0" max="60" aria-label="Warn minutes before" density="compact" hide-details />
           </Field>
-          <Field label="Longest wait, minutes" note="If something below is still going on, it waits this long and then leaves the server on until the next night. 0 to 720; ex. 120. 0 does not wait.">
+          <Field label="Longest wait, minutes" note="If something below is still going on, it waits this long and then leaves the server on until the next night. 0 to 720; ex. 120. With 0, anything going on at the time means the server stays on that night.">
             <v-text-field v-model="form.wait_minutes" type="number" min="0" max="720" aria-label="Longest wait, minutes" density="compact" hide-details />
           </Field>
         </v-card-text>
@@ -67,10 +69,7 @@
       <v-card class="mb-4">
         <v-card-title class="text-wrap">Waking again</v-card-title>
         <v-card-text class="text-break">
-          <v-alert v-if="noWake(form)" type="warning" variant="tonal" density="compact" class="mb-3">
-            Nothing will start the server again by itself: only its power button.
-          </v-alert>
-          <Field label="Wake by clock" note="Sets the alarm of the hardware clock and reads it back before switching off. If it does not keep it, the server stays on. Switch this off if you only wake over the network.">
+          <Field label="Wake by clock" note="Sets the alarm of the hardware clock and reads it back before switching off. If the system does not take it, the server stays on. Switch this off if you only wake over the network.">
             <v-switch v-model="form.wake_clock" color="primary" aria-label="Wake by clock" hide-details density="compact" />
           </Field>
           <Field label="Try the wake alarm" note="Sets the alarm for the next wake time, reads it back and puts the old value back. It does not switch off, and cannot tell whether the BIOS will start the machine.">
@@ -79,7 +78,7 @@
               <div v-if="tried" class="mt-2" role="status">{{ tried }}</div>
             </div>
           </Field>
-          <div class="text-caption text-medium-emphasis mb-3">
+          <div class="text-caption text-medium-emphasis mt-2 mb-3">
             {{ status.clock?.present ? clockNote(status.clock.offset) : loaded ? 'No hardware clock that can wake this machine was found.' : '' }}
             <span v-if="status.clock?.wakeup === 'disabled'">The system says the clock may not wake the machine.</span>
           </div>
@@ -131,7 +130,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { getSettings, power, saveSettings } from './api.js';
 import Field from './Field.vue';
 import Help from './Help.vue';
-import { clockNote, dayNote, days, fromForm, noWake, problem, reasons, toForm, when } from './view.js';
+import { clockNote, dayNote, days, fromForm, problem, reasons, stuck, timeProblem, toForm, when } from './view.js';
 
 const status = ref({});
 const settings = ref(null); // null until read: nothing can be saved over unread settings
@@ -165,14 +164,6 @@ function copyMonday() {
   for (const [id] of days.slice(1)) form.value.days[id] = { ...form.value.days.mon };
 }
 
-// A cleared time field gives null.
-function clean() {
-  for (const d of Object.values(form.value.days)) {
-    d.off ||= '';
-    d.wake ||= '';
-  }
-}
-
 const discard = () => { form.value = toForm(settings.value); };
 
 async function refresh() {
@@ -199,7 +190,6 @@ async function load() {
 async function save() {
   saving.value = true;
   try {
-    clean();
     const next = fromForm(form.value, settings.value);
     await saveSettings(next);
     settings.value = next;
