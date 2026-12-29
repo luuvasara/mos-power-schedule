@@ -1,7 +1,7 @@
 <template>
   <v-container class="pa-0">
-    <v-alert v-if="error" type="error" variant="tonal" class="mb-4">{{ error }}</v-alert>
-    <v-alert v-if="status.message" type="warning" variant="tonal" class="mb-4">{{ status.message }}</v-alert>
+    <v-alert v-if="error" type="error" variant="tonal" class="mb-4"><span class="text-high-emphasis">{{ error }}</span></v-alert>
+    <v-alert v-if="status.message" type="warning" variant="tonal" class="mb-4"><span class="text-high-emphasis">{{ status.message }}</span></v-alert>
 
     <v-card class="mb-4">
       <v-card-title class="text-wrap">
@@ -13,8 +13,8 @@
         <template v-else>
           <div>
             <strong>Next off:</strong> {{ when(status.next.off) }}
-            <v-chip v-if="status.next.skipped" size="small" color="info" variant="tonal" class="ml-1">skipped</v-chip>
-            <v-chip v-else-if="status.next.waiting_until" size="small" color="warning" variant="tonal" class="ml-1">waiting</v-chip>
+            <v-chip v-if="status.next.skipped" size="small" color="info" variant="tonal" class="ml-1"><span class="text-high-emphasis">skipped</span></v-chip>
+            <v-chip v-else-if="status.next.waiting_until" size="small" color="warning" variant="tonal" class="ml-1"><span class="text-high-emphasis">waiting</span></v-chip>
           </div>
           <div><strong>Then wakes:</strong> {{ when(status.next.wake) || 'not by itself' }}</div>
           <div v-if="status.next.waiting_until && !status.next.skipped">It waits until {{ when(status.next.waiting_until) }} at the latest, then leaves the server on.</div>
@@ -46,7 +46,7 @@
           <Field label="Switch off on a schedule" note="Off after installation. ex. on, with 23:00 and 07:00, for a film server used in the evening.">
             <v-switch v-model="form.enabled" color="primary" aria-label="Switch off on a schedule" hide-details density="compact" />
           </Field>
-          <v-alert v-if="stuck(form, status.cards)" type="warning" variant="tonal" density="compact" class="my-2" role="status">{{ stuck(form, status.cards) }}</v-alert>
+          <v-alert v-if="stuck(form, status.cards)" type="warning" variant="tonal" density="compact" class="my-2" role="status"><span class="text-high-emphasis">{{ stuck(form, status.cards) }}</span></v-alert>
           <div class="text-caption text-medium-emphasis mt-2">Times are on the 24-hour clock, ex. 23:00. Empty: nothing happens. “Off” is when that day ends for the server, “Wake” when it starts.</div>
           <Field v-for="([id, name], i) in days" :key="id" :label="name" :note="dayNote(form, i)">
             <div class="times">
