@@ -50,8 +50,8 @@
           <div class="text-caption text-medium-emphasis mt-2">Times are on the 24-hour clock, ex. 23:00. Empty: nothing happens. “Off” is when that day ends for the server, “Wake” when it starts.</div>
           <Field v-for="([id, name], i) in days" :key="id" :label="name" :note="dayNote(form, i)">
             <div class="times">
-              <v-text-field v-model.trim="form.days[id].off" :label="`Off on ${name}`" placeholder="23:00" maxlength="5" inputmode="numeric" :error-messages="timeProblem(form.days[id].off)" density="compact" hide-details="auto" persistent-placeholder />
-              <v-text-field v-model.trim="form.days[id].wake" :label="`Wake on ${name}`" placeholder="07:00" maxlength="5" inputmode="numeric" :error-messages="timeProblem(form.days[id].wake)" density="compact" hide-details="auto" persistent-placeholder />
+              <v-text-field v-model.trim="form.days[id].off" :label="`Off on ${name}`" placeholder="ex. 23:00" maxlength="5" inputmode="numeric" :error-messages="timeProblem(form.days[id].off)" density="compact" hide-details="auto" persistent-placeholder />
+              <v-text-field v-model.trim="form.days[id].wake" :label="`Wake on ${name}`" placeholder="ex. 07:00" maxlength="5" inputmode="numeric" :error-messages="timeProblem(form.days[id].wake)" density="compact" hide-details="auto" persistent-placeholder />
             </div>
           </Field>
           <div class="my-2">
