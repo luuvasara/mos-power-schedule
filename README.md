@@ -1,8 +1,11 @@
-# Power schedule for MOS
+# Power Schedule for MOS: scheduled shutdown, automatic power-on (RTC wake alarm) and wake-on-LAN
 
-A plugin for [MOS](https://github.com/mos-nas/mos-releases) NAS servers: **scheduled shutdown** at set
-times and **automatic wake-up** by the hardware clock (the RTC alarm that `rtcwake` also sets) or **wake-on-LAN**.
-It waits while the server is busy. It never forces a power-off and never suspends.
+A power schedule plugin for [MOS](https://github.com/mos-nas/mos-releases) NAS servers, to save power at night:
+**shut down on a schedule** at set times and **wake up again** by the hardware clock (the RTC alarm that `rtcwake`
+also sets) or by **wake-on-LAN** (WoL). It waits while the server is busy (parity check, copies, virtual machines,
+sign-ins). It never forces a power-off and never suspends.
+
+**Not tested on real hardware:** waking by the clock and waking over the network. See [State](#state).
 
 Request it answers: [mos-releases #39](https://github.com/mos-nas/mos-releases/issues/39).
 
@@ -17,7 +20,11 @@ Request it answers: [mos-releases #39](https://github.com/mos-nas/mos-releases/i
   switched off. A program of the same name inside a container counts too.
 - It waits up to a set time, then stays on that night and says so.
 - A notification some minutes before, and a **Not tonight** button on the page.
-- The wake alarm is set and read back **before** switching off. If that fails, the server stays on.
+- The wake alarm is set and read back **before** switching off. If that fails, the server stays on. So
+  does a system that says its clock may not wake the machine.
+- A wake counts from 5 minutes after switching off; an earlier one is taken for a later day.
+- **Not tonight** holds for the night, also when the time is then moved by a few hours (under six).
+- Anything you save while a switch-off is being prepared is taken into account a minute later.
 - A record of when it went off, when it started again and when the wake was planned.
 
 Everything is off after installation.
@@ -37,20 +44,28 @@ only a real night shows: try the first one while you are near.
 |---|---|
 | A check cannot be answered (ex. SMB status fails) | It counts as a reason to wait, and the page says which. |
 | The wake alarm or wake-on-LAN cannot be set | The server stays on and you are told. |
-| The settings file is damaged | Nothing is switched off; save the page again. |
+| The settings file is damaged | Nothing is switched off; the page offers to start again with empty settings. |
+| The plugin's record (`state.json`) is damaged | Nothing is switched off until you delete it; the page says where it is. |
+| The settings could not be read at the set time | That night is left out. |
 | The hardware clock is in local time, or a little off | The alarm is counted from the hardware clock itself. |
+| The time zone is changed | The times count in the new zone. |
+| A chosen network card does not say what its wake-on-LAN is set to | It is left as it is, and the server stays on. |
 | The clock is not set yet, or jumps | Nothing is switched off for times the jump passed over. |
 | The server was off at the set time | That time is not made up for. |
 | The server started less than 10 minutes ago | It waits. |
-| The shutdown does not happen within 30 minutes | A notification; the wake alarm is withdrawn. |
+| The shutdown does not happen within 30 minutes | A notification; the clock gets back the alarm it had. |
 
 The shutdown is the ordinary one of MOS (`/sbin/poweroff`). In MOS 0.6.4 it does not ask virtual
 machines to shut down first, so leave "virtual machines" on as a reason to wait.
 
 ## State
 
-Tested against a made-up machine only. Not yet tried on real hardware, so whether a board starts on
-the alarm or on a network packet is for your first night to show.
+Tested by automated tests on a made-up machine, and on MOS 0.6.4 in a test virtual machine: install,
+the page, the virtual clock keeping the alarm, and a real switch-off by the schedule.
+
+**Not tested:** waking by the clock and waking by wake-on-LAN on real hardware, and any use on a server
+in service. The test virtual machine could not start itself again, and its network card has no
+wake-on-LAN. Whether your board starts on the alarm or on a network packet is for your first night to show.
 
 ## Install
 

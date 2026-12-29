@@ -60,5 +60,6 @@ func (c Config) NextWake(off time.Time, loc *time.Location) time.Time {
 	if !c.WakeClock || off.IsZero() {
 		return time.Time{}
 	}
-	return next(c.Days, func(d Day) string { return d.Wake }, off.Add(wakeMargin), loc)
+	// A wake exactly the margin later counts; next looks for a time after.
+	return next(c.Days, func(d Day) string { return d.Wake }, off.Add(wakeMargin-time.Second), loc)
 }

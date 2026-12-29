@@ -1,6 +1,13 @@
 <template>
   <v-container class="pa-0">
-    <v-alert v-if="error" type="error" variant="tonal" class="mb-4"><span class="text-high-emphasis">{{ error }}</span></v-alert>
+    <v-alert v-if="error || statusError" type="error" variant="tonal" class="mb-4"><span class="text-high-emphasis">{{ error || statusError }}</span></v-alert>
+    <v-alert v-if="loadError" type="error" variant="tonal" class="mb-4">
+      <span class="text-high-emphasis">{{ loadError }}</span>
+      <div v-if="damaged" class="mt-2">
+        <div class="text-high-emphasis">The file is damaged, ex. by a power cut while it was written, and nothing is switched off meanwhile. You can replace it: the schedule starts switched off.</div>
+        <v-btn size="small" variant="outlined" class="mt-2" @click="startAgain">Start again with empty settings</v-btn>
+      </div>
+    </v-alert>
     <v-alert v-if="status.message" type="warning" variant="tonal" class="mb-4"><span class="text-high-emphasis">{{ status.message }}</span></v-alert>
 
     <v-card class="mb-4">
@@ -21,7 +28,7 @@
           <div class="d-flex flex-wrap align-center ga-2 mt-2">
             <v-btn v-if="!status.next.skipped" size="small" variant="tonal" :loading="busy === 'skip'" @click="act('skip')">Not tonight</v-btn>
             <v-btn v-else size="small" variant="tonal" :loading="busy === 'unskip'" @click="act('unskip')">Switch off after all</v-btn>
-            <Help text="Leaves the server on for the next planned switch-off only. The one after that happens as usual." />
+            <Help text="Leaves the server on for the next planned switch-off only, also if you then move its time by a few hours. The one after that happens as usual." />
           </div>
         </template>
         <div v-if="status.holding?.length" class="mt-3">
@@ -47,7 +54,7 @@
             <v-switch v-model="form.enabled" color="primary" aria-label="Switch off on a schedule" hide-details density="compact" />
           </Field>
           <v-alert v-if="stuck(form, status.cards)" type="warning" variant="tonal" density="compact" class="my-2" role="status"><span class="text-high-emphasis">{{ stuck(form, status.cards) }}</span></v-alert>
-          <div class="text-caption text-medium-emphasis mt-2">Times are on the 24-hour clock, ex. 23:00. Empty: nothing happens. “Off” is when that day ends for the server, “Wake” when it starts.</div>
+          <div class="text-caption text-medium-emphasis mt-2">Times are on the 24-hour clock, ex. 23:00. Empty: nothing happens. “Off” is when that day ends for the server, “Wake” when it starts. A wake less than 5 minutes after “Off” counts for a later day.</div>
           <Field v-for="([id, name], i) in days" :key="id" :label="name" :note="dayNote(form, i)">
             <div class="times">
               <v-text-field v-model.trim="form.days[id].off" :label="`Off on ${name}`" placeholder="ex. 23:00" maxlength="5" inputmode="numeric" :error-messages="timeProblem(form.days[id].off)" density="compact" hide-details="auto" persistent-placeholder />
@@ -109,10 +116,11 @@
       </v-card>
 
       <div class="d-flex flex-wrap align-center ga-3 mb-4">
-        <v-btn color="primary" :loading="saving" :disabled="!edited || !!invalid" @click="save">Save and apply</v-btn>
+        <v-btn color="primary" :loading="saving" :disabled="(!edited && !unapplied) || !!invalid" @click="save">Save and apply</v-btn>
         <v-btn v-if="edited" variant="text" @click="discard">Discard changes</v-btn>
         <span v-if="invalid" class="text-error" role="alert">{{ invalid }}</span>
         <span v-else-if="edited" class="text-medium-emphasis">Changes are not saved yet.</span>
+        <span v-else-if="unapplied" class="text-medium-emphasis">Press Save and apply to finish.</span>
       </div>
     </template>
 
@@ -139,7 +147,11 @@ const loaded = ref(false);
 const saving = ref(false);
 const busy = ref('');
 const tried = ref('');
-const error = ref('');
+const error = ref(''); // of saving and of the buttons
+const statusError = ref(''); // of the refresh, gone when one works again
+const loadError = ref('');
+const damaged = ref(false);
+const unapplied = ref(false); // to be saved again although the form shows no change
 let timer;
 let gone = false;
 let asked = 0;
@@ -173,31 +185,54 @@ async function refresh() {
     if (n !== asked) return; // a newer answer is on its way
     status.value = s;
     loaded.value = true;
+    statusError.value = '';
   } catch (e) {
-    error.value = e.message;
+    if (n === asked) statusError.value = e.message;
   }
 }
 
 async function load() {
   try {
     settings.value = (await getSettings()) || {};
-    discard();
   } catch (e) {
-    error.value = `The settings could not be read, so they cannot be changed here: ${e.message}`;
+    if (!/Settings not found/.test(e.message)) {
+      damaged.value = /Error reading settings/.test(e.message);
+      loadError.value = `The settings could not be read, so they cannot be changed here: ${e.message}`;
+      return;
+    }
+    settings.value = {};
   }
+  damaged.value = false;
+  loadError.value = '';
+  discard();
+}
+
+// Replaces a damaged file, at the next Save.
+function startAgain() {
+  settings.value = {};
+  discard();
+  unapplied.value = true;
+  damaged.value = false;
+  loadError.value = '';
 }
 
 async function save() {
   saving.value = true;
   try {
-    const next = fromForm(form.value, settings.value);
+    // A copy of its own, so that what is typed during the save is not taken as saved.
+    const typed = JSON.stringify(form.value);
+    const next = JSON.parse(JSON.stringify(fromForm(form.value, settings.value)));
     await saveSettings(next);
     settings.value = next;
-    discard();
+    if (JSON.stringify(form.value) === typed) discard();
+    unapplied.value = true;
     await power('apply');
+    unapplied.value = false;
     error.value = '';
   } catch (e) {
-    error.value = e.message;
+    error.value = unapplied.value
+      ? `The settings were saved, but could not be put to use: ${e.message} Press Save and apply to try again.`
+      : e.message;
   }
   saving.value = false;
   await refresh();
@@ -219,7 +254,11 @@ async function act(what) {
 }
 
 async function poll() {
-  if (!document.hidden) await refresh();
+  if (!document.hidden) {
+    // A read that was refused is tried again; a damaged file waits for the user.
+    if (!form.value && !damaged.value) await load();
+    await refresh();
+  }
   if (!gone) timer = setTimeout(poll, 15000);
 }
 

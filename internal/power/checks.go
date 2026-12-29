@@ -23,8 +23,9 @@ type Hold struct {
 }
 
 type process struct {
-	comm string
-	args []string
+	pid, parent int
+	comm        string
+	args        []string
 }
 
 func (e *Env) processes() ([]process, error) {
@@ -34,7 +35,8 @@ func (e *Env) processes() ([]process, error) {
 	}
 	var out []process
 	for _, d := range entries {
-		if _, err := strconv.Atoi(d.Name()); err != nil {
+		pid, err := strconv.Atoi(d.Name())
+		if err != nil {
 			continue
 		}
 		comm, err := os.ReadFile(filepath.Join(e.Proc, d.Name(), "comm"))
@@ -42,7 +44,14 @@ func (e *Env) processes() ([]process, error) {
 			continue // it ended meanwhile
 		}
 		line, _ := os.ReadFile(filepath.Join(e.Proc, d.Name(), "cmdline"))
-		out = append(out, process{strings.TrimSpace(string(comm)), strings.Split(strings.TrimRight(string(line), "\x00"), "\x00")})
+		// "pid (name) state parent ...", and the name may hold anything.
+		parent := 0
+		if stat, err := os.ReadFile(filepath.Join(e.Proc, d.Name(), "stat")); err == nil {
+			if f := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:])); len(f) > 1 {
+				parent, _ = strconv.Atoi(f[1])
+			}
+		}
+		out = append(out, process{pid, parent, strings.TrimSpace(string(comm)), strings.Split(strings.TrimRight(string(line), "\x00"), "\x00")})
 	}
 	if len(out) == 0 {
 		return nil, errors.New("no processes are listed")
@@ -240,17 +249,17 @@ func (e *Env) snapraid(_ context.Context, ps []process) ([]string, error) {
 }
 
 func (e *Env) copies(_ context.Context, ps []process) (out []string, _ error) {
-	// The rsync daemon waits all day; it works when it has a child of its own.
-	var rsync, daemons int
+	// An rsync daemon waits all day. It works when it has a child, which carries
+	// --daemon too; two daemons on their own ports are not each other's.
+	rsync := map[int]bool{}
 	for _, p := range ps {
 		if p.comm == "rsync" {
-			rsync++
-			if slices.Contains(p.args, "--daemon") {
-				daemons++
-			}
+			rsync[p.pid] = true
 		}
 	}
-	if rsync > daemons || daemons > 1 {
+	if slices.ContainsFunc(ps, func(p process) bool {
+		return p.comm == "rsync" && (!slices.Contains(p.args, "--daemon") || rsync[p.parent])
+	}) {
 		out = append(out, "Files are being copied or moved (rsync).")
 	}
 	if running(ps, "mos_backup") {

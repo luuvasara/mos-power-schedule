@@ -63,6 +63,19 @@ func (k Clock) write(v int64) error {
 	return os.WriteFile(file, []byte(strconv.FormatInt(v, 10)+"\n"), 0o644)
 }
 
+// alarm is what the clock is set to now, or 0.
+func (e *Env) alarm() int64 {
+	k := e.Clock()
+	if !k.Present {
+		return 0
+	}
+	n, err := readNumber(filepath.Join(k.dir, "wakealarm"))
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
 // SetAlarm sets the wake alarm and reads it back. It counts from the hardware
 // clock itself, so a clock kept in local time or a little off does not matter.
 // The returned function puts back what was there.
@@ -70,6 +83,10 @@ func (e *Env) SetAlarm(wake time.Time) (restore func() error, err error) {
 	k := e.Clock()
 	if !k.Present {
 		return nil, errors.New("there is no hardware clock with a wake alarm")
+	}
+	// Such a clock keeps the alarm and never starts the machine.
+	if k.Wakeup == "disabled" {
+		return nil, errors.New("the system says the hardware clock may not wake this machine (power/wakeup is disabled)")
 	}
 	file := filepath.Join(k.dir, "wakealarm")
 	old, err := readNumber(file)
@@ -180,10 +197,21 @@ func (e *Env) SetCards(ctx context.Context, chosen []string, before map[string]s
 		switch {
 		case slices.Contains(chosen, c.MAC) && !c.On:
 			if !changed {
-				before[c.MAC] = c.now
-				if c.now == "" {
-					before[c.MAC] = "d"
+				// What cannot be read cannot be put back, so it is not changed.
+				var why string
+				switch {
+				case c.Problem != "":
+					why = "%s cannot be asked about wake-on-LAN, so it is left as it is"
+				case !c.Supports:
+					why = "%s does not take wake-on-LAN"
+				case c.now == "":
+					why = "%s: what its wake-on-LAN is set to cannot be read, so it is left as it is"
 				}
+				if why != "" {
+					errs = append(errs, fmt.Errorf(why, c.Name))
+					continue
+				}
+				before[c.MAC] = c.now
 				if err := save(); err != nil {
 					delete(before, c.MAC)
 					errs = append(errs, err)
@@ -196,7 +224,8 @@ func (e *Env) SetCards(ctx context.Context, chosen []string, before map[string]s
 			}
 		case !slices.Contains(chosen, c.MAC) && changed:
 			if regexp.MustCompile(`^[a-z]+$`).MatchString(old) {
-				if _, err := e.output(ctx, "ethtool", "-s", c.Name, "wol", old); err != nil {
+				// Read back: the record goes only when the card really has it again.
+				if _, err := e.output(ctx, "ethtool", "-s", c.Name, "wol", old); err != nil || e.card(ctx, c.Name, c.MAC).now != old {
 					errs = append(errs, fmt.Errorf("%s: wake-on-LAN could not be put back", c.Name))
 					continue
 				}

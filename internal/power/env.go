@@ -108,6 +108,9 @@ func readJSON(file string, v any) error {
 	return nil
 }
 
+// flush puts a file or a folder on the medium; tests watch it.
+var flush = (*os.File).Sync
+
 // writeJSON replaces a file in one step, and only if it would change: the stick
 // wears, and a power cut must leave the old or the new.
 func writeJSON(file string, v any) error {
@@ -127,11 +130,24 @@ func writeJSON(file string, v any) error {
 	}
 	defer os.Remove(f.Name()) // nothing left to remove after the rename
 	_, err = f.Write(b)
-	err = errors.Join(err, f.Sync(), f.Close())
+	err = errors.Join(err, flush(f), f.Close())
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), file)
+	if err := os.Rename(f.Name(), file); err != nil {
+		return err
+	}
+	// The new name is in the folder, which is flushed by itself.
+	return flushPath(filepath.Dir(file))
+}
+
+// flushPath flushes a file or a folder that is there.
+func flushPath(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	return errors.Join(flush(f), f.Close())
 }
 
 // clean makes a name from outside (a container, a user, a machine) fit for a

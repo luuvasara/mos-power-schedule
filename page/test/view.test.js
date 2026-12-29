@@ -68,3 +68,11 @@ test("times are shown as the server's clock has them", () => {
   assert.match(clockNote(7200), /2 h ahead/);
   assert.match(clockNote(3), /agrees/);
 });
+
+test('a wake less than five minutes after switching off is not the one that follows', () => {
+  const one = (off, wake) => toForm({ days: { mon: { off, wake } } });
+  assert.deepEqual(wakeAfter(one('23:00', '23:05'), 0), { name: 'Monday', wake: '23:05', later: 0 });
+  assert.deepEqual(wakeAfter(one('23:00', '23:04'), 0), { name: 'Monday', wake: '23:04', later: 7 });
+  const night = toForm({ days: { mon: { off: '23:58' }, tue: { wake: '00:01' } } });
+  assert.equal(wakeAfter(night, 0).later, 1 + 7);
+});

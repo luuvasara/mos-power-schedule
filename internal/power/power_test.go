@@ -279,6 +279,7 @@ func TestEveryReason(t *testing.T) {
 		"rsync daemon at work": {"files", func(m *machine) {
 			m.proc(10, "rsync", "rsync", "--daemon")
 			m.proc(11, "rsync", "rsync", "--daemon")
+			m.file("proc/11/stat", "11 (rsync) S 10 0 0\n")
 		}, "rsync"},
 		"backup": {"files", func(m *machine) { m.proc(10, "mos_backup", "/usr/bin/plugins/mos_backup") }, "Backup"},
 		"mover": {"mover", func(m *machine) {
@@ -844,5 +845,292 @@ func TestStatusShape(t *testing.T) {
 		if !strings.Contains(string(b), want) {
 			t.Error("missing", want, string(b))
 		}
+	}
+}
+
+// flushed records what was put on the medium, by path.
+func flushed(t *testing.T) *[]string {
+	t.Helper()
+	var got []string
+	old := flush
+	flush = func(f *os.File) error {
+		got = append(got, f.Name())
+		return old(f)
+	}
+	t.Cleanup(func() { flush = old })
+	return &got
+}
+
+// A record that a power cut must not lose: the file and the folder that names it.
+func TestRecordAndFolderAreFlushed(t *testing.T) {
+	m := newMachine(t)
+	got := flushed(t)
+	m.run("2027-01-04 23:00")
+	if m.offs != 1 {
+		t.Fatal("control: it did not switch off", m.offs)
+	}
+	if !slices.Contains(*got, m.e.Dir) {
+		t.Fatal("the folder of the record was not flushed", *got)
+	}
+}
+
+// MOS writes the settings without flushing them. A cut after that would bring
+// back the old times, so applying them puts them on the stick.
+func TestApplyFlushesSettings(t *testing.T) {
+	m := newMachine(t)
+	got := flushed(t)
+	if err := m.e.Apply(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(*got, m.e.settings()) || !slices.Contains(*got, m.e.Dir) {
+		t.Fatal("not flushed", *got)
+	}
+}
+
+func TestEmptyAndZeroedFilesKeepItOn(t *testing.T) {
+	for _, file := range []string{"boot/settings.json", "boot/state.json"} {
+		for name, content := range map[string]string{"empty": "", "zeros": strings.Repeat("\x00", 512), "half": `{"enabled":true,"days":{"mon":{"off":"2`} {
+			m := newMachine(t)
+			m.file(file, content)
+			m.at("2027-01-04 23:00")
+			if err := m.e.Tick(ctx); err == nil || m.offs != 0 {
+				t.Error(file, name, err, m.offs)
+			}
+		}
+	}
+}
+
+func TestDamagedRecordSaysWhatToDo(t *testing.T) {
+	m := newMachine(t)
+	m.file("boot/state.json", "")
+	st, err := m.e.Status(ctx)
+	if err != nil || !strings.Contains(st.Message, "delete") {
+		t.Fatal(st.Message, err)
+	}
+}
+
+// The time passed while the settings could not be read: somebody is at work on
+// them, so that night is left out.
+func TestDamagedSettingsOverTheTimeDropTheNight(t *testing.T) {
+	m := newMachine(t)
+	m.run("2027-01-04 22:50")
+	m.file("boot/settings.json", "")
+	for t2 := m.now; t2.Before(time.Unix(m.unix("2027-01-04 23:30"), 0)); t2 = t2.Add(time.Minute) {
+		m.set(t2)
+		if err := m.e.Tick(ctx); err == nil {
+			t.Fatal("control: damaged settings were accepted")
+		}
+	}
+	m.save(m.config())
+	m.run("2027-01-05 01:30")
+	if m.offs != 0 {
+		t.Fatal("switched off after the time, when the settings could be read again")
+	}
+}
+
+func TestPutBackIsReadBack(t *testing.T) {
+	m := newMachine(t)
+	on := "d"
+	m.card("eth0", "pumbg", &on)
+	c := m.config()
+	c.WakeCards = []string{mac}
+	m.save(c)
+	if err := m.e.Apply(ctx); err != nil || on != "g" {
+		t.Fatal("control", err, on)
+	}
+	// The program says yes and the card stays as it is.
+	real := m.answers["ethtool"]
+	m.answers["ethtool"] = func(a []string) (string, error) {
+		if a[0] == "-s" {
+			return "", nil
+		}
+		return real(a)
+	}
+	if err := m.e.Remove(ctx); err == nil || m.state().Cards[mac] != "d" {
+		t.Fatal("the record was dropped though the card was not put back", err, m.state().Cards)
+	}
+}
+
+func TestCardThatCannotBeAskedIsLeftAlone(t *testing.T) {
+	m := newMachine(t)
+	on := "d"
+	m.card("eth0", "pumbg", &on)
+	real := m.answers["ethtool"]
+	m.answers["ethtool"] = func(a []string) (string, error) {
+		if a[0] != "-s" {
+			return "", errors.New("busy")
+		}
+		return real(a)
+	}
+	c := m.config()
+	c.WakeCards = []string{mac}
+	m.save(c)
+	err := m.e.Apply(ctx)
+	if err == nil || on != "d" || len(m.state().Cards) != 0 {
+		t.Fatal("changed a card whose setting it could not read", err, on, m.state().Cards)
+	}
+}
+
+// The times are wall clock times of the zone MOS is set to now.
+func TestZoneChange(t *testing.T) {
+	m := newMachine(t)
+	m.run("2027-01-04 22:00") // 20:00 in London
+	if err := errors.Join(os.Remove(m.e.Localtime), os.Symlink("/usr/share/zoneinfo/Europe/London", m.e.Localtime)); err != nil {
+		t.Fatal(err)
+	}
+	m.run("2027-01-05 00:59") // 22:59 in London
+	if m.offs != 0 {
+		t.Fatal("switched off by the zone that was, at", m.now.In(time.UTC))
+	}
+	m.run("2027-01-05 01:00")
+	if m.offs != 1 {
+		t.Fatal("control: not at 23:00 of the new zone")
+	}
+}
+
+func TestNotTonightHoldsWhenTheTimeIsMoved(t *testing.T) {
+	m := newMachine(t)
+	m.run("2027-01-04 22:00")
+	if err := m.e.Skip(true); err != nil {
+		t.Fatal(err)
+	}
+	c := m.config()
+	c.Days["mon"] = Day{"23:30", "07:00"}
+	m.save(c)
+	m.run("2027-01-05 01:00")
+	if m.offs != 0 {
+		t.Fatal("switched off on a night that was left out")
+	}
+	// Control: the night after is not left out.
+	m.run("2027-01-05 23:00")
+	if m.offs != 1 {
+		t.Fatal("control: the next night", m.offs)
+	}
+}
+
+// A reason or a card the user turns on while the switch-off is being prepared.
+func TestSettingsAddedDuringPreparationWin(t *testing.T) {
+	for name, set := range map[string]func(c *Config){
+		"container": func(c *Config) { c.Containers = []string{"backup"} },
+		"card":      func(c *Config) { c.WakeCards = []string{mac} },
+		"wait":      func(c *Config) { c.WaitMinutes = 30 },
+		"reason":    func(c *Config) { c.Reasons = map[string]bool{"mover": false} },
+	} {
+		m := newMachine(t)
+		m.duringPreparation(1, func() {
+			c := m.config()
+			set(&c)
+			m.save(c)
+		})
+		m.run("2027-01-04 22:59")
+		m.set(time.Unix(m.unix("2027-01-04 23:00"), 0))
+		m.tick()
+		if m.offs != 0 || m.alarm() != 0 {
+			t.Error(name, "switched off with the settings that were", m.offs, m.alarm())
+		}
+	}
+}
+
+// The second look at the reasons can take long; the clock is read again after it.
+func TestSlowChecksOverADeadline(t *testing.T) {
+	for name, late := range map[string]string{"the wake": "2027-01-05 06:58", "the longest wait": "2027-01-05 01:30"} {
+		m := newMachine(t)
+		m.duringPreparation(2, func() {
+			to := time.Unix(m.unix(late), 0)
+			m.booted = m.booted.Add(0)
+			m.set(to)
+		})
+		m.run("2027-01-04 23:00")
+		if m.offs != 0 {
+			t.Error(name, "passed during the checks and it switched off")
+		}
+	}
+}
+
+func TestWakeFiveMinutesAfter(t *testing.T) {
+	m := newMachine(t)
+	c := m.config()
+	for _, d := range DayIDs {
+		c.Days[d] = Day{"23:00", "23:05"}
+	}
+	m.save(c)
+	m.run("2027-01-04 22:59")
+	m.set(time.Unix(m.unix("2027-01-04 23:00")+2, 0)) // cron is never on the dot
+	m.tick()
+	if m.offs != 1 || m.alarm() != m.unix("2027-01-04 23:05") {
+		t.Fatal(m.offs, m.alarm(), m.notes)
+	}
+}
+
+func TestClockThatMayNotWake(t *testing.T) {
+	m := newMachine(t)
+	m.file("sys/class/rtc/rtc0/device/power/wakeup", "disabled\n")
+	if _, err := m.e.Try(); err == nil {
+		t.Error("the try went well on a clock that may not wake the machine")
+	}
+	m.run("2027-01-05 01:30")
+	if m.offs != 0 {
+		t.Fatal("switched off with a clock that may not wake it")
+	}
+	c := m.config()
+	c.WakeClock = false
+	m.save(c)
+	m.run("2027-01-05 23:00")
+	if m.offs != 1 {
+		t.Fatal("control: without wake by clock it goes off", m.offs)
+	}
+}
+
+// An alarm that something else had set is there again when the shutdown fails.
+func TestFailedShutdownPutsTheAlarmBack(t *testing.T) {
+	m := newMachine(t)
+	other := m.unix("2027-01-09 05:00")
+	m.file("sys/class/rtc/rtc0/wakealarm", strconv.FormatInt(other, 10))
+	m.run("2027-01-04 23:00")
+	if m.offs != 1 || m.alarm() != m.unix("2027-01-05 07:00") {
+		t.Fatal("control", m.offs, m.alarm())
+	}
+	m.set(time.Unix(m.unix("2027-01-04 23:45"), 0))
+	m.tick()
+	if m.said("did not") != 1 || m.alarm() != other {
+		t.Fatal(m.alarm(), other, m.notes)
+	}
+}
+
+// Two rsync daemons on their own ports only wait; a child of one is at work.
+func TestTwoIdleRsyncDaemons(t *testing.T) {
+	m := newMachine(t)
+	for pid, parent := range map[int]int{10: 1, 11: 1} {
+		m.proc(pid, "rsync", "rsync", "--daemon")
+		m.file("proc/"+strconv.Itoa(pid)+"/stat", strconv.Itoa(pid)+" (rsync) S "+strconv.Itoa(parent)+" 0 0\n")
+	}
+	c := m.config()
+	if h := m.e.Holding(ctx, c); slices.ContainsFunc(h, func(x Hold) bool { return strings.Contains(x.Text, "rsync") }) {
+		t.Fatal("two idle daemons count as a copy", h)
+	}
+	m.proc(12, "rsync", "rsync", "--daemon")
+	m.file("proc/12/stat", "12 (rsync) S 11 0 0\n")
+	if h := m.e.Holding(ctx, c); !slices.ContainsFunc(h, func(x Hold) bool { return strings.Contains(x.Text, "rsync") }) {
+		t.Fatal("control: a daemon with a child of its own", h)
+	}
+}
+
+// Removing the plugin waits for a switch-off that is being prepared.
+func TestRemoveWaitsForTheTick(t *testing.T) {
+	m := newMachine(t)
+	unlock, err := m.e.lock("tick", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- m.e.Remove(ctx) }()
+	select {
+	case <-done:
+		t.Fatal("did not wait")
+	case <-time.After(200 * time.Millisecond):
+	}
+	unlock()
+	if err := <-done; err != nil {
+		t.Fatal(err)
 	}
 }

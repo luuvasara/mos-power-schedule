@@ -5,7 +5,7 @@
   "repository": "https://github.com/luuvasara/mos-power-schedule",
   "driver": false,
   "settings": true,
-  "icon": "https://raw.githubusercontent.com/luuvasara/mos-templates/main/images/power-schedule.png",
+  "icon": "https://raw.githubusercontent.com/luuvasara/mos-power-schedule/main/images/power-schedule.png",
   "homepage": "https://github.com/luuvasara/mos-power-schedule",
   "support": "https://github.com/luuvasara/mos-power-schedule/issues",
   "author": "luuvasara",

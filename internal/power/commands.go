@@ -3,6 +3,8 @@ package power
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io/fs"
 	"slices"
 	"time"
 )
@@ -34,7 +36,7 @@ type Status struct {
 func (e *Env) upcoming(c Config, loc *time.Location) (time.Time, plan) {
 	now := e.Now()
 	var p plan
-	if err := readJSON(e.planFile(), &p); err == nil && p.Schedule == c.scheduleID() && !p.Off.IsZero() {
+	if err := readJSON(e.planFile(), &p); err == nil && p.Schedule == e.planKey(c) && !p.Off.IsZero() {
 		// A time that has come stays the one meant until the minute's run is done
 		// with it: that run may be preparing the switch-off right now.
 		if len(p.Waiting) > 0 || now.Sub(p.Off) <= max(time.Duration(c.WaitMinutes)*time.Minute, late) {
@@ -76,7 +78,7 @@ func (e *Env) Status(ctx context.Context) (Status, error) {
 	}
 	if r.Message == "" && c.Enabled {
 		off, p := e.upcoming(c, loc)
-		r.Next = Next{Off: off, Wake: c.NextWake(off, loc), Skipped: s.Skip.Equal(off)}
+		r.Next = Next{Off: off, Wake: c.NextWake(off, loc), Skipped: skipped(s.Skip, off)}
 		if len(p.Waiting) > 0 {
 			r.Next.WaitingUntil = off.Add(time.Duration(c.WaitMinutes) * time.Minute)
 		}
@@ -123,6 +125,15 @@ func (e *Env) Apply(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// MOS writes the settings without flushing them: a power cut must not bring
+	// back the times there were before.
+	if err := flushPath(e.settings()); err == nil {
+		if err := flushPath(e.Dir); err != nil {
+			return fmt.Errorf("the settings are not safe on the stick yet: %w", err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("the settings are not safe on the stick yet: %w", err)
+	}
 	return e.applyCards(ctx, c)
 }
 
@@ -160,5 +171,11 @@ func (e *Env) Try() (string, error) {
 // Remove gives the cards back what they had. The alarm is only ever set on the
 // way down, so there is none to take back.
 func (e *Env) Remove(ctx context.Context) error {
+	// Not while a switch-off is being prepared: it would set the cards again.
+	unlock, err := e.lock("tick", true)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	return e.applyCards(ctx, Config{})
 }

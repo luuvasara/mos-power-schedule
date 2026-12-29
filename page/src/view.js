@@ -63,10 +63,12 @@ export function problem(f) {
 export function wakeAfter(f, index) {
   if (!f.wake_clock) return null;
   const off = pad(f.days[days[index][0]].off);
-  for (let i = 0; i <= 7; i += 1) {
+  const minutes = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+  for (let i = 0; i <= 8; i += 1) {
     const [id, name] = days[(index + i) % 7];
     const wake = pad(f.days[id].wake);
-    if (wake && !timeProblem(wake) && (i > 0 || wake > off)) return { name, wake, later: i };
+    // The program wakes 5 minutes after switching off at the earliest.
+    if (wake && !timeProblem(wake) && i * 1440 + minutes(wake) - minutes(off) >= 5) return { name, wake, later: i };
   }
   return null;
 }

@@ -2,9 +2,11 @@ package power
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"syscall"
 	"time"
@@ -35,6 +37,7 @@ type Record struct {
 	Planned time.Time `json:"planned,omitzero"`
 	Boot    string    `json:"boot"`
 	Failed  bool      `json:"failed,omitempty"`
+	Before  int64     `json:"before,omitempty"` // the clock alarm there was, for a shutdown that fails
 }
 
 // state is what must survive a restart. It is on the stick, and written only when
@@ -63,6 +66,26 @@ type plan struct {
 	Uptime   time.Duration `json:"uptime"`
 }
 
+// planKey changes when a time to switch off could have changed: the settings, or
+// the zone they are read in.
+func (e *Env) planKey(c Config) string {
+	b, _ := os.ReadFile(e.Localtime)
+	return fmt.Sprintf("%s %x", c.scheduleID(), sha256.Sum256(b))
+}
+
+// "Not tonight" holds for the night, also when its time is moved by some hours.
+func skipped(skip, off time.Time) bool {
+	return !skip.IsZero() && off.Sub(skip).Abs() < 6*time.Hour
+}
+
+// readState reads the record on the stick. A damaged one stops every switch-off.
+func (e *Env) readState(s *state) error {
+	if err := readJSON(e.stateFile(), s); err != nil {
+		return fmt.Errorf("nothing is switched off until this file is mended or you delete it (ex. rm %s): %w", e.stateFile(), err)
+	}
+	return nil
+}
+
 // withState reads the record, lets f change it and writes it back, under a lock.
 func (e *Env) withState(f func(*state) error) error {
 	unlock, err := e.lock("state", true)
@@ -71,7 +94,7 @@ func (e *Env) withState(f func(*state) error) error {
 	}
 	defer unlock()
 	var s state
-	if err := readJSON(e.stateFile(), &s); err != nil {
+	if err := e.readState(&s); err != nil {
 		return err
 	}
 	ferr := f(&s)
@@ -80,7 +103,7 @@ func (e *Env) withState(f func(*state) error) error {
 
 func (e *Env) state() (state, error) {
 	var s state
-	return s, readJSON(e.stateFile(), &s)
+	return s, e.readState(&s)
 }
 
 // tell sends a notification and says whether MOS took it.
@@ -135,7 +158,11 @@ func (e *Env) after(now time.Time) error {
 		})
 		e.tell("alert", "The server was told to switch off and did not. Look at the console.")
 		if k := e.Clock(); k.Present {
-			err = errors.Join(err, k.write(0))
+			want := s.Last.Before
+			if want <= now.Unix()+k.Offset {
+				want = 0
+			}
+			err = errors.Join(err, k.write(want))
 		}
 		return err
 	}
@@ -157,13 +184,15 @@ func (e *Env) Tick(ctx context.Context) error {
 	if err := e.after(now); err != nil {
 		return err
 	}
+	// While the settings or the record cannot be used somebody has to look: the
+	// plan is dropped, so that a time passing meanwhile is not acted on later.
 	c, err := Load(e.settings())
 	if err != nil {
-		return err
+		return errors.Join(err, removePlan(e))
 	}
 	s, err := e.state()
 	if err != nil {
-		return err
+		return errors.Join(err, removePlan(e))
 	}
 	if !c.Enabled || plausible(now, s) != "" {
 		return removePlan(e)
@@ -180,8 +209,8 @@ func (e *Env) Tick(ctx context.Context) error {
 	// A clock that was just set (NTP after a start) gives a new plan from now on.
 	moved := !p.Seen.IsZero() && (now.Sub(p.Seen)-(up-p.Uptime)).Abs() > jump
 	p.Seen, p.Uptime = now, up
-	if moved || p.Schedule != c.scheduleID() || p.Off.IsZero() {
-		p = plan{Schedule: c.scheduleID(), Off: c.NextOff(now, loc), Seen: now, Uptime: up}
+	if moved || p.Schedule != e.planKey(c) || p.Off.IsZero() {
+		p = plan{Schedule: e.planKey(c), Off: c.NextOff(now, loc), Seen: now, Uptime: up}
 	}
 	defer func() {
 		if err := writeJSON(e.planFile(), p); err != nil {
@@ -194,16 +223,16 @@ func (e *Env) Tick(ctx context.Context) error {
 	nextNight := func() {
 		p.Off, p.Warned, p.Told, p.Waiting = c.NextOff(later(now, p.Off), loc), false, false, nil
 	}
-	skipped := s.Skip.Equal(p.Off)
+	left := skipped(s.Skip, p.Off)
 	if now.Before(p.Off) {
-		if !skipped && !p.Warned && c.WarnMinutes > 0 && !now.Before(p.Off.Add(-time.Duration(c.WarnMinutes)*time.Minute)) {
+		if !left && !p.Warned && c.WarnMinutes > 0 && !now.Before(p.Off.Add(-time.Duration(c.WarnMinutes)*time.Minute)) {
 			// Not taken: tried again next minute.
 			p.Warned = e.tell("normal", "The server switches off at "+p.Off.In(loc).Format("15:04")+
 				". To leave it on tonight, press Not tonight on the Power Schedule page.")
 		}
 		return nil
 	}
-	if skipped {
+	if left {
 		nextNight()
 		return nil
 	}
@@ -218,10 +247,13 @@ func (e *Env) Tick(ctx context.Context) error {
 		e.tell("warning", text)
 		return e.withState(func(s *state) error { s.note(now, text); return nil })
 	}
-	if !wake.IsZero() && !now.Before(wake.Add(-wakeMargin)) {
+	// Cron is never on the dot, so the margin has a minute of slack.
+	wakeCame := func(at time.Time) bool { return !wake.IsZero() && !at.Before(wake.Add(time.Minute-wakeMargin)) }
+	waitedOut := func(at time.Time) bool { return at.Sub(p.Off) > max(wait, late) }
+	if wakeCame(now) {
 		return gaveUp("the wake time came while waiting.")
 	}
-	if now.Sub(p.Off) > max(wait, late) {
+	if waitedOut(now) {
 		return gaveUp(fmt.Sprintf("still not free after %d minutes.", c.WaitMinutes))
 	}
 	texts := func(h []Hold) (out []string) {
@@ -246,6 +278,7 @@ func (e *Env) Tick(ctx context.Context) error {
 	}
 
 	// Wake first: a server that cannot be woken as asked stays on.
+	before := e.alarm()
 	restore, err := e.prepareWake(ctx, c, wake)
 	if err != nil {
 		why := "The wake cannot be set: " + strings.ReplaceAll(err.Error(), "\n", "; ") + "."
@@ -258,19 +291,29 @@ func (e *Env) Tick(ctx context.Context) error {
 	if holding = e.Holding(ctx, c); len(holding) > 0 {
 		return errors.Join(restore(), hold(texts(holding)))
 	}
+	// That took time too, so the clock is read again. A deadline that passed, or a
+	// clock that was set, is dealt with at the next minute.
+	after, err := e.uptime()
+	if err != nil {
+		return errors.Join(err, restore())
+	}
+	then := e.Now()
+	if wakeCame(then) || waitedOut(then) || (then.Sub(now)-(after-up)).Abs() > jump {
+		return restore()
+	}
 	went := false
 	err = e.withState(func(s *state) error {
 		// Under the lock of "Not tonight", read again what may have changed.
 		c2, err := Load(e.settings())
-		if err != nil || c2.scheduleID() != p.Schedule || s.Skip.Equal(p.Off) ||
-			c2.WakeClock != c.WakeClock || !c2.NextWake(p.Off, loc).Equal(wake) {
+		// Anything saved meanwhile: the next minute starts over with it.
+		if err != nil || !reflect.DeepEqual(c2, c) || e.planKey(c2) != p.Schedule || skipped(s.Skip, p.Off) {
 			return err
 		}
 		if e.Poweroff == nil {
 			return errors.New("no way to switch off")
 		}
 		previous := s.Last
-		s.Last = &Record{Off: now.Truncate(time.Second), Planned: wake, Boot: e.bootID()}
+		s.Last = &Record{Off: now.Truncate(time.Second), Planned: wake, Boot: e.bootID(), Before: before}
 		text := "Switched off; no clock wake was set."
 		if !wake.IsZero() {
 			text = "Switched off; clock alarm set for " + wake.In(loc).Format("Mon 2 Jan 15:04") + "."

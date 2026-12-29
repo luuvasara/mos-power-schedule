@@ -5,7 +5,13 @@ async function call(path, body) {
     headers: { Authorization: `Bearer ${localStorage.getItem('authToken')}`, 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  const data = await res.json();
+  let data;
+  try {
+    data = await res.json();
+  } catch {
+    // MOS's rate limit answers in plain text.
+    throw new Error(res.status === 429 ? 'MOS got too many requests at once and refused this one. Try again in a moment.' : `MOS answered ${res.status} without data.`);
+  }
   if (!res.ok) throw new Error(data.error || res.statusText);
   return data;
 }
