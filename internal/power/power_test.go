@@ -81,11 +81,11 @@ func (m *machine) boot(id string, at time.Time) {
 
 const mac = "52:54:00:00:00:01"
 
-// Monday 4 January 2027 in Helsinki, 20:00, up since noon. Off at 23:00 every
+// Monday 4 January 2027 in Athens, 20:00, up since noon. Off at 23:00 every
 // day, wake at 07:00.
 func newMachine(t *testing.T) *machine {
 	t.Helper()
-	loc, err := time.LoadLocation("Europe/Helsinki")
+	loc, err := time.LoadLocation("Europe/Athens")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func newMachine(t *testing.T) *machine {
 		Poweroff: func() error { m.offs++; return m.offErr },
 		Notify:   func(_, message, priority string) error { m.notes = append(m.notes, priority+": "+message); return nil },
 	}
-	if err := os.Symlink("/usr/share/zoneinfo/Europe/Helsinki", m.e.Localtime); err != nil {
+	if err := os.Symlink("/usr/share/zoneinfo/Europe/Athens", m.e.Localtime); err != nil {
 		t.Fatal(err)
 	}
 	m.file("sys/class/rtc/rtc0/wakealarm", "")
@@ -249,7 +249,7 @@ func TestWarningThatWasNotTakenIsSentAgain(t *testing.T) {
 
 func TestClockInLocalTime(t *testing.T) {
 	m := newMachine(t)
-	m.offset = 2 * time.Hour // the hardware clock shows Helsinki time
+	m.offset = 2 * time.Hour // the hardware clock shows Athens time
 	m.set(m.now)
 	m.run("2027-01-04 23:00")
 	if m.alarm() != m.unix("2027-01-05 07:00")+7200 {
@@ -680,7 +680,7 @@ func TestClockJump(t *testing.T) {
 }
 
 func TestDaylightSaving(t *testing.T) {
-	loc, err := time.LoadLocation("Europe/Helsinki")
+	loc, err := time.LoadLocation("Europe/Athens")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -839,7 +839,7 @@ func TestStatusShape(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"zone":"Europe/Helsinki"`, `"now":"2027-01-04T20:00:00+02:00"`,
+	for _, want := range []string{`"zone":"Europe/Athens"`, `"now":"2027-01-04T20:00:00+02:00"`,
 		`"off":"2027-01-04T23:00:00+02:00"`, `"wake":"2027-01-05T07:00:00+02:00"`,
 		`"cards":[]`, `"containers":[]`, `"holding":[]`, `"events":[]`, `"present":true`, `"offset":0`} {
 		if !strings.Contains(string(b), want) {
