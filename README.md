@@ -1,3 +1,5 @@
+<img src="images/power-schedule.png" alt="Power Schedule icon" width="96" align="right">
+
 # Power Schedule for MOS: scheduled shutdown, automatic power-on (RTC wake alarm) and wake-on-LAN
 
 A power schedule plugin for [MOS](https://github.com/mos-nas/mos-releases) NAS servers, to save power at night:
