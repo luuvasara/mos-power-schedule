@@ -20,14 +20,17 @@ printf 'FROM %s\nRUN apt-get update -qq && apt-get install -qq -y --no-install-r
 on "docker build -q $limits -t $image -" <"$tmp/Dockerfile" >/dev/null
 
 # Each archive is made first: in a pipe a failed tar would go unnoticed.
-tar -cf "$tmp/src.tar" go.mod main.go main_test.go cron internal functions settings.json maintainer.json plugins build.sh test.sh
+# no settings.json in the repository: the defaults are in the program, and a file here could replace saved settings
+root=
+[ ! -f settings.json ] || root=settings.json
+tar -cf "$tmp/src.tar" go.mod release_test.go page/plugin.config.js page/vite.config.js $root main.go main_test.go cron internal functions maintainer.json plugins build.sh test.sh
 on "docker run --rm -i $limits $image sh -euc 'mkdir /w; cd /w; tar x
 		gofmt -d . >&2
 		test -z \"\$(gofmt -l .)\"
 		go vet ./...
 		GOARCH=arm64 go vet ./...
 		shellcheck -S warning functions build.sh test.sh
-		for f in settings.json maintainer.json plugins/*.json; do jq -e . \$f >/dev/null; done
+		for f in maintainer.json plugins/*.json; do jq -e . \$f >/dev/null; done
 		go test -race -p 2 -parallel 8 -count=1 -v ./...'" <"$tmp/src.tar"
 
 # The page's own logic.

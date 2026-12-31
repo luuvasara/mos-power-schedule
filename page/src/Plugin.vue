@@ -195,12 +195,9 @@ async function load() {
   try {
     settings.value = (await getSettings()) || {};
   } catch (e) {
-    if (!/Settings not found/.test(e.message)) {
-      damaged.value = /Error reading settings/.test(e.message);
-      loadError.value = `The settings could not be read, so they cannot be changed here: ${e.message}`;
-      return;
-    }
-    settings.value = {};
+    damaged.value = /Error reading settings/.test(e.message);
+    loadError.value = `The settings could not be read, so they cannot be changed here: ${e.message}`;
+    return;
   }
   damaged.value = false;
   loadError.value = '';
