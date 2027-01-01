@@ -16,14 +16,14 @@ sign-ins). It never forces a power-off and never suspends.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-2-dark.png">
-  <img src="images/screenshot-2.png" alt="Week settings: one switch-off and wake time for each weekday, the warning before and the longest wait">
+  <img src="images/screenshot-2.png" alt="Week settings: one switch-off and wake time for each weekday">
 </picture>
 
-*Off and wake times are set per weekday, with a warning before the server goes off.*
+*Off and wake times are set for each weekday.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-3-dark.png">
-  <img src="images/screenshot-3.png" alt="The reasons to wait: virtual machine, parity check, pool scrub, file copies, updates, SSH sessions, open files and chosen containers, each with its own switch">
+  <img src="images/screenshot-3.png" alt="The reasons to wait: virtual machine, parity check, pool scrub, SnapRAID, file copies, the mover, updates and SSH sessions, each with its own switch">
 </picture>
 
 *It waits while something is still going on, and you choose what counts.*
