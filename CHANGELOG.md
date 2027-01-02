@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2027.102.1
 
 - A clock that is set while the checks before switching off are running is now noticed, and the next minute starts over.
 - When the settings file or the plugin's record is damaged, so that nothing is switched off, one notification says so, and one when it is well again. Before, only the page showed it.
