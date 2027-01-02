@@ -71,8 +71,8 @@ only a real night shows: try the first one while you are near.
 |---|---|
 | A check cannot be answered (ex. SMB status fails) | It counts as a reason to wait, and the page says which. |
 | The wake alarm or wake-on-LAN cannot be set | The server stays on and you are told. |
-| The settings file is damaged | Nothing is switched off; the page offers to start again with empty settings. |
-| The plugin's record (`state.json`) is damaged | Nothing is switched off until you delete it; the page says where it is. |
+| The settings file is damaged | Nothing is switched off; one notification, and one when it is well again. The page offers to start again with empty settings. |
+| The plugin's record (`state.json`) is damaged | Nothing is switched off until you delete it; one notification and the page say where it is. |
 | The settings could not be read at the set time | That night is left out. |
 | The hardware clock is in local time, or a little off | The alarm is counted from the hardware clock itself. |
 | The time zone is changed | The times count in the new zone. |

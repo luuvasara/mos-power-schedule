@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When the settings file or the plugin's record is damaged, so that nothing is switched off, one notification says so, and one when it is well again. Before, only the page showed it.
+
 ## 2027.101.1
 
 - Your settings stay when the plugin is installed over itself: the package no longer brings a settings file, the defaults are in the program.

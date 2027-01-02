@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"syscall"
@@ -115,6 +116,37 @@ func (e *Env) tell(priority, message string) bool {
 	return err == nil
 }
 
+// sayFault tells once when the settings or the record cannot be used, and once
+// when they can again. The mark is in RAM and holds what was said.
+func (e *Env) sayFault() {
+	_, fault := Load(e.settings())
+	if fault == nil {
+		_, fault = e.state()
+	}
+	mark := filepath.Join(e.RunDir, "fault")
+	said, err := os.ReadFile(mark)
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintln(os.Stderr, err)
+		return
+	}
+	// What MOS did not take is tried again at the next minute.
+	switch {
+	case fault != nil && string(said) != fault.Error():
+		if e.tell("warning", "Power Schedule has stopped: "+fault.Error()) {
+			err = os.WriteFile(mark, []byte(fault.Error()), 0o600)
+		}
+	case fault == nil && said != nil:
+		if e.tell("normal", "Power Schedule can read its files again; the schedule runs as saved.") {
+			err = os.Remove(mark)
+		}
+	default:
+		return
+	}
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Fprintln(os.Stderr, err)
+	}
+}
+
 // plausible says why the clock cannot be right, or "".
 func plausible(now time.Time, s state) string {
 	if now.Before(built) {
@@ -180,6 +212,7 @@ func (e *Env) Tick(ctx context.Context) error {
 	}
 	defer unlock()
 
+	e.sayFault()
 	now := e.Now()
 	if err := e.after(now); err != nil {
 		return err
