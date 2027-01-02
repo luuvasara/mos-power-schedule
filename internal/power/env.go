@@ -31,6 +31,10 @@ type Env struct {
 	Notify   func(title, message, priority string) error
 }
 
+// wall is the time by the clock alone. With the monotonic reading Go keeps beside
+// it, the difference of two times would not show a clock that was set meanwhile.
+func (e *Env) wall() time.Time { return e.Now().Round(0) }
+
 func (e *Env) settings() string  { return filepath.Join(e.Dir, "settings.json") }
 func (e *Env) stateFile() string { return filepath.Join(e.Dir, "state.json") }
 func (e *Env) planFile() string  { return filepath.Join(e.RunDir, "plan.json") }

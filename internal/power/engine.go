@@ -213,7 +213,7 @@ func (e *Env) Tick(ctx context.Context) error {
 	defer unlock()
 
 	e.sayFault()
-	now := e.Now()
+	now := e.wall()
 	if err := e.after(now); err != nil {
 		return err
 	}
@@ -330,7 +330,7 @@ func (e *Env) Tick(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(err, restore())
 	}
-	then := e.Now()
+	then := e.wall()
 	if wakeCame(then) || waitedOut(then) || (then.Sub(now)-(after-up)).Abs() > jump {
 		return restore()
 	}

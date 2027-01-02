@@ -4,6 +4,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A damaged file stops the schedule: said once, and once when it is well again.
@@ -39,5 +40,14 @@ func TestDamagedFilesAreToldOnce(t *testing.T) {
 		if len(m.notes) != 2 || count("can read its files again") != 1 {
 			t.Fatalf("%s: well again: %q", name, m.notes)
 		}
+	}
+}
+
+// Two real readings of the clock, subtracted, must follow the clock: Go's monotonic
+// reading does not move when the clock is set, so it may not be carried along.
+func TestClockReadingsCarryNoMonotonicPart(t *testing.T) {
+	e := &Env{Now: time.Now}
+	if got := e.wall(); got != got.Round(0) {
+		t.Errorf("monotonic reading kept: %v", got)
 	}
 }
