@@ -7,6 +7,10 @@ A power schedule plugin for [MOS](https://github.com/mos-nas/mos-releases) NAS s
 also sets) or by **wake-on-LAN** (WoL). It waits while the server is busy (parity check, copies, virtual machines,
 sign-ins). It never forces a power-off and never suspends.
 
+## Why this plugin
+
+A server that is used only in the evening runs all night for nobody. MOS 0.6.4 has no page to switch it off and on by the clock. A cron job that simply powers it off does not look whether a parity check, a copy or a virtual machine is still running.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="images/screenshot-1-dark.png">
   <img src="images/screenshot-1.png" alt="Power Schedule status: next switch-off and wake time, what is keeping the server on right now, and when it last went off and started">
